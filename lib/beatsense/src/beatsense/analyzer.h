@@ -113,6 +113,9 @@ struct Config {
   float breakdownHeldLongS = 60.0f; // slow average time constant inside a breakdown, so a permanent change ends it after ~40 s
   float breakdownEnter = 0.4f;      // short / long amplitude ratio below which a breakdown starts (-8 dB)
   float breakdownExit = 0.8f;       // ...and above which it ends
+  // Bass gone (status bit 4): enters with the breakdown (breakdownEnter) but leaves at this lower ratio, so a host can react to the bass
+  // coming back sooner than the breakdown ends (which waits for 0.8 so a returning bass note cannot end the clock hold early). Reported only.
+  float bassBackExit = 0.6f;
 
   // Groove level (0-255 in the frame): a raw measure of how much kick-driven groove is present right now, the product of two ramps:
   // the low band is back (breakdown ratio) and it repeats at the beat period (correlation of the low-band amplitude with itself one
@@ -273,6 +276,7 @@ private:
   float confSm_ = 0;
   bool locked_ = false;
   bool breakdown_ = false;
+  bool bassGone_ = false; // like breakdown_, but leaves at bassBackExit; status bit 4, reported only
   float lowShort_ = 0, lowLong_ = 0;
   uint32_t bdCount_ = 0; // hops since the signal came on (the slow average is a plain average until its window has filled)
   float bdRatio_ = 1.0f; // lowShort_ / lowLong_ as of the last hop; 1 without signal

@@ -355,6 +355,39 @@ void test_breakdown_persists_with_low_band_remnant() {
   TEST_ASSERT_TRUE_MESSAGE(clearedAt >= 0 && clearedAt < 4.0, "breakdown bit not cleared within 4 s of the kicks returning");
 }
 
+// Bit 4 (bass gone) follows the same scenario as bit 3 on the way in, and leaves at ratio 0.6 instead of 0.8: with the remnant (ratio
+// 0.62-0.71) it clears inside the break while bit 3 stays (the clock hold is unchanged), and it never stays set after the breakdown bit clears.
+void test_bass_gone_bit_clears_before_the_breakdown_bit() {
+  synth::Spec sp;
+  sp.bpm = 128;
+  sp.seconds = 52;
+  sp.noiseRms = 0.005;
+  sp.snareAmp = 0.25;
+  sp.breakFromS = 0.2 + 64 * 60.0 / 128;
+  sp.breakToS = 0.2 + 96 * 60.0 / 128;
+  sp.bassFromS = sp.breakFromS + 6.0;
+  sp.bassAmp = 0.042;
+  Analyzer a;
+  int earlySet = 0, bdWithoutGone = 0, goneAfterBd = 0;
+  double goneSetAt = -1, goneClearedAt = -1;
+  synth::run(a, synth::render(sp), [&](double t, Analyzer &an) {
+    const Features &f = an.features();
+    const bool bd = (f.status & proto::kStatusBreakdown) != 0;
+    const bool gone = (f.status & proto::kStatusBassGone) != 0;
+    if (t < sp.breakFromS && gone) earlySet++;
+    if (gone && goneSetAt < 0) goneSetAt = t - sp.breakFromS;
+    if (gone && !bd) goneAfterBd++;                      // bit 4 never outlives bit 3
+    if (t > sp.breakFromS + 4.0 && bd && !gone) bdWithoutGone++; // the remnant: bit 3 held, bit 4 cleared
+    if (t >= sp.breakToS && !gone && goneClearedAt < 0) goneClearedAt = t - sp.breakToS;
+  });
+  printf("    bass gone set %.2f s into the break, %d frames with the remnant playing while bit 3 holds and bit 4 is clear\n", goneSetAt, bdWithoutGone);
+  TEST_ASSERT_EQUAL_INT_MESSAGE(0, earlySet, "bass gone bit set during the groove");
+  TEST_ASSERT_TRUE_MESSAGE(goneSetAt >= 0 && goneSetAt < 4.0, "bass gone bit not set within 4 s of the kick dropping out");
+  TEST_ASSERT_EQUAL_INT_MESSAGE(0, goneAfterBd, "bass gone set while the breakdown bit is clear");
+  TEST_ASSERT_TRUE_MESSAGE(bdWithoutGone > 0, "bass gone did not clear (ratio >= 0.6) while the remnant held the breakdown");
+  TEST_ASSERT_TRUE_MESSAGE(goneClearedAt >= 0 && goneClearedAt < 4.0, "bass gone bit not cleared within 4 s of the kicks returning");
+}
+
 // The higher exit threshold must not trap the detector: when the kick never comes back (a permanent change; here only the 65% low-band
 // remnant plays on), the held long average (60 s) decays towards the new level and ends the breakdown by itself.
 void test_breakdown_ends_after_permanent_change() {
@@ -489,6 +522,7 @@ int main() {
   RUN_TEST(test_breakdown_holds_tempo_and_phase);
   RUN_TEST(test_breakdown_status_bit_follows_breakdown);
   RUN_TEST(test_breakdown_persists_with_low_band_remnant);
+  RUN_TEST(test_bass_gone_bit_clears_before_the_breakdown_bit);
   RUN_TEST(test_breakdown_ends_after_permanent_change);
   RUN_TEST(test_tempo_accuracy_after_15s);
   RUN_TEST(test_free_running_drift_over_breakdown);

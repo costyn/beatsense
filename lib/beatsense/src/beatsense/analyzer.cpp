@@ -143,6 +143,7 @@ void Analyzer::updateLevels(const float groupAmp[3]) {
 void Analyzer::updateBreakdown(float lowAmp) {
   if (!signal_) {
     breakdown_ = false;
+    bassGone_ = false;
     lowShort_ = lowLong_ = 0;
     bdCount_ = 0;
     bdRatio_ = 1.0f;
@@ -165,6 +166,8 @@ void Analyzer::updateBreakdown(float lowAmp) {
   bdRatio_ = ratio;
   if (!breakdown_ && ratio < cfg_.breakdownEnter) breakdown_ = true;
   else if (breakdown_ && ratio > cfg_.breakdownExit) breakdown_ = false;
+  if (!bassGone_ && ratio < cfg_.breakdownEnter) bassGone_ = true;
+  else if (bassGone_ && ratio >= cfg_.bassBackExit) bassGone_ = false;
 }
 
 // Groove level = (the low band is back) x (the low band repeats at the beat period or at two beats) x (it does not also repeat at a third of a beat). The first factor is the breakdown ratio; the second
@@ -741,7 +744,7 @@ void Analyzer::buildOutput() {
   o.beatInBar = (uint8_t)((barPos_ + ahead) & 3);
   o.confidence = toU8(confSm_);
   o.status = (signal_ ? proto::kStatusSignal : 0) | (locked_ ? proto::kStatusLocked : 0) | (clipLeft_ > 0 ? proto::kStatusClipping : 0) |
-         (breakdown_ ? proto::kStatusBreakdown : 0);
+         (breakdown_ ? proto::kStatusBreakdown : 0) | (bassGone_ ? proto::kStatusBassGone : 0);
   o.breakdownRatio = bdRatio_;
   o.groove = grooveOut_;
 }
