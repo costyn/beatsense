@@ -89,7 +89,7 @@ Slave, 7-bit address **0x42** (configurable in `src/config.h`), 400 kHz. Defined
 | Offset | Field               | Type     | Meaning                                                                                       |
 | ------ | ------------------- | -------- | --------------------------------------------------------------------------------------------- |
 | 0      | `version`           | u8       | protocol version (2)                                                                          |
-| 1      | `status`            | u8       | bit0 signal present, bit1 beat locked, bit2 clipping, bit3 breakdown (kick gone, tempo held)   |
+| 1      | `status`            | u8       | bit0 signal present, bit1 beat locked, bit2 clipping, bit3 breakdown (kick gone, tempo held), bit4 bass gone (like bit3, clears sooner) |
 | 2      | `bpm`               | u16 Q8.8 | tempo                                                                                         |
 | 4      | `beatPhase`         | u16      | 0-65535 = position within the current beat at the time of the read (0 = the beat)             |
 | 6      | `beatCount`         | u8       | wraps; increments each beat                                                                   |

@@ -74,6 +74,13 @@ Add the host's own render latency through `kRegLatencyMs` (int8 ms, positive = p
    smoothly, so brief ones are harmless). The lock held through both breaks; confidence fell to 4-72 during the first. Tests:
    `test_breakdown_persists_with_low_band_remnant` (bass note returning at ~70% of the groove's low amplitude before the kick; fails with
    exit 0.6), `test_breakdown_ends_after_permanent_change` (kick never returns: the held average ends the breakdown after ~40 s).
+   *Bass gone (status bit 4, `kStatusBassGone`).* A second state with the same enter threshold (0.4) but its own exit,
+   `Config::bassBackExit` = 0.6, so it reports the bass coming back about a second before the breakdown bit ends. It is informational
+   only: the analyzer's clock hold, tempo hold and lock hold still use the breakdown bit (exit 0.8), so the remnant case above is
+   unchanged (`test_breakdown_persists_with_low_band_remnant`). Bit 4 never outlives bit 3. Added without a version bump (a board that
+   predates it never sets it). Consumer: Lumifera's drop detector, which fires on the first beat after the bit clears when the bass
+   was seen to go. Caveat: a low-band remnant at ratio 0.62-0.71 (the 2026-10-13 live test) clears bit 4 inside the break; the host has to
+   tolerate that (test `test_bass_gone_bit_clears_before_the_breakdown_bit`).
    (b) *Harmonic ratios need evidence.* A candidate at 3:2, 4:3, 5:4 or 5:3 (either way, +-4%) of the current tempo is the same music
    read at another level, so it must win 32 updates in a row (~8 s), or 12 (~3 s) when the current tempo has no support (raw score
    < `confLow`) and the candidate is strong (raw >= 0.4). Other changes (e.g. 120 -> 128) and octaves keep the 3-update rule.
