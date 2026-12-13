@@ -58,6 +58,7 @@ Analyzer::Analyzer(const Config &cfg) : cfg_(cfg) {
   grooveHpAlpha_ = alphaFor(cfg_.grooveHighpassS, hopS);
   grooveCorrAlpha_ = alphaFor(cfg_.grooveCorrS, hopS);
   grooveCorr2Alpha_ = alphaFor(cfg_.grooveCorrS * cfg_.grooveCorr2Scale, hopS);
+  brightAlpha_ = alphaFor(cfg_.brightnessS, hopS);
   setAgcMode(cfg_.agcMode);
   const float floorAmp = powf(10.0f, cfg_.agcFloorDb / 20.0f);
   for (size_t g = 0; g < Config::kGroups; g++) {
@@ -238,6 +239,49 @@ void Analyzer::updateGroove(float lowAmp) {
   grooveOut_ = toU8(clampf(back, 0.0f, 1.0f) * clampf(steady, 0.0f, 1.0f) * (1.0f - clampf(rolling, 0.0f, 1.0f)));
 }
 
+// SuperFlux (Boeck & Widmer 2013): the band's flux is the mean over its bins of the log increase against the maximum of the previous frame
+// within +-fluxMaxFilterBins bins. A partial that moves to a neighbouring bin (vibrato, a glide) finds its own previous energy there and
+// adds nothing; a new sound raises bins whose neighbourhood was quiet. The mean over bins keeps the scale of the band-RMS flux for a
+// broadband attack (every bin rises by the same log ratio).
+float Analyzer::maxFilteredFlux(size_t b) const {
+  const int r = cfg_.fluxMaxFilterBins;
+  const int lo = (int)bandLo_[2]; // the per-bin spectrum exists for the mid and high groups only
+  const int hi = (int)(Config::kFftSize / 2) - 1;
+  float sum = 0;
+  for (size_t k = bandLo_[b]; k < bandHi_[b]; k++) {
+    float ref = 0;
+    const int a = (int)k - r < lo ? lo : (int)k - r;
+    const int z = (int)k + r > hi ? hi : (int)k + r;
+    for (int j = a; j <= z; j++)
+      ref = prevBinLog_[j] > ref ? prevBinLog_[j] : ref;
+    const float d = binLog_[k] - ref;
+    if (d > 0)
+      sum += d;
+  }
+  return sum / (float)(bandHi_[b] - bandLo_[b]);
+}
+
+// Spectral centroid of the recent average spectrum (numerator and denominator averaged separately: a kick, which pulls one hop's centroid
+// down, is averaged with the hops around it). Log scale, because pitch and timbre are heard in octaves.
+void Analyzer::updateBrightness(float num, float den) {
+  if (!signal_) {
+    brightInit_ = false;
+    out_.brightness = 0;
+    return;
+  }
+  if (!brightInit_) {
+    brightNum_ = num;
+    brightDen_ = den;
+    brightInit_ = true;
+  } else {
+    brightNum_ += brightAlpha_ * (num - brightNum_);
+    brightDen_ += brightAlpha_ * (den - brightDen_);
+  }
+  const float hz = brightNum_ / fmaxf(brightDen_, 1e-12f);
+  const float x = log2f(fmaxf(hz, 1.0f) / cfg_.brightnessLoHz) / log2f(cfg_.brightnessHiHz / cfg_.brightnessLoHz);
+  out_.brightness = toU8(x);
+}
+
 void Analyzer::processFrame() {
   frame_++;
   const float hopS = (float)Config::kHop / cfg_.sampleRate;
@@ -254,10 +298,19 @@ void Analyzer::processFrame() {
   static const uint8_t kGroupOf[Config::kBands] = {0, 0, 1, 1, 1, 1, 2, 2};
   float groupPow[Config::kGroups] = {0, 0, 0};
   float groupBands[Config::kGroups] = {0, 0, 0};
+  const bool perBin = cfg_.fluxMaxFilterBins > 0;
+  const float binHz = cfg_.sampleRate / (float)Config::kFftSize;
+  float centNum = 0, centDen = 0; // spectral centroid: sum(f * |X|), sum(|X|)
   for (size_t b = 0; b < Config::kBands; b++) {
     float pw = 0;
     for (size_t k = bandLo_[b]; k < bandHi_[b]; k++) {
-      pw += (re_[k] * re_[k] + im_[k] * im_[k]) * normSq;
+      const float p = (re_[k] * re_[k] + im_[k] * im_[k]) * normSq;
+      pw += p;
+      const float mag = sqrtf(p);
+      centNum += (float)k * binHz * mag;
+      centDen += mag;
+      if (perBin && kGroupOf[b] > 0)
+        binLog_[k] = logf(1.0f + cfg_.logGain * mag);
     }
     const float rms = sqrtf(pw / (float)(bandHi_[b] - bandLo_[b]));
     bandLog_[b] = logf(1.0f + cfg_.logGain * rms);
@@ -277,18 +330,25 @@ void Analyzer::processFrame() {
   updateLevels(groupAmp);
   updateBreakdown(groupAmp[0]);
   updateGroove(groupAmp[0]);
+  updateBrightness(centNum, centDen);
 
   // --- Onset strength: log-compressed spectral flux per group ---
   float odf = 0;
   for (size_t g = 0; g < Config::kGroups; g++) flux_[g] = 0;
   if (havePrevBands_) {
     for (size_t b = 0; b < Config::kBands; b++) {
+      if (perBin && kGroupOf[b] > 0) {
+        flux_[kGroupOf[b]] += maxFilteredFlux(b);
+        continue;
+      }
       const float d = bandLog_[b] - prevBandLog_[b];
       if (d > 0) flux_[kGroupOf[b]] += d;
     }
     for (size_t g = 0; g < Config::kGroups; g++) flux_[g] /= groupBands[g];
   }
   memcpy(prevBandLog_, bandLog_, sizeof(bandLog_));
+  if (perBin)
+    memcpy(prevBinLog_, binLog_, sizeof(binLog_));
   havePrevBands_ = true;
   for (size_t g = 0; g < Config::kGroups; g++) {
     float o = signal_ ? flux_[g] - fluxMean_[g] : 0.0f; // above the slow mean, so steady noise-like flux doesn't count

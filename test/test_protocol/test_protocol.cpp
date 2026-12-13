@@ -20,6 +20,7 @@ static proto::Frame sample() {
   f.onset[0] = 4; f.onset[1] = 5; f.onset[2] = 6;
   f.energy = 140;
   f.groove = 222;
+  f.brightness = 99;
   return f;
 }
 
@@ -36,8 +37,8 @@ void test_frame_round_trip() {
 void test_frame_layout_matches_documentation() {
   uint8_t b[proto::kFrameSize];
   proto::encodeFrame(sample(), b);
-  TEST_ASSERT_EQUAL_UINT(18, proto::kFrameSize);
-  TEST_ASSERT_EQUAL_UINT8(2, b[0]);
+  TEST_ASSERT_EQUAL_UINT(19, proto::kFrameSize);
+  TEST_ASSERT_EQUAL_UINT8(3, b[0]);
   TEST_ASSERT_EQUAL_UINT8(3, b[1]);
   TEST_ASSERT_EQUAL_UINT8(0x80, b[2]); // 127.5 * 256 = 0x7F80, little-endian
   TEST_ASSERT_EQUAL_UINT8(0x7F, b[3]);
@@ -50,18 +51,19 @@ void test_frame_layout_matches_documentation() {
   TEST_ASSERT_EQUAL_UINT8(4, b[12]);
   TEST_ASSERT_EQUAL_UINT8(140, b[15]);
   TEST_ASSERT_EQUAL_UINT8(222, b[16]); // groove
-  TEST_ASSERT_EQUAL_UINT8(proto::crc8(b, 17), b[17]);
+  TEST_ASSERT_EQUAL_UINT8(99, b[17]);  // brightness
+  TEST_ASSERT_EQUAL_UINT8(proto::crc8(b, 18), b[18]);
 }
 
-// Version 1 frames (17 bytes, CRC at 16) and frames of any other version are refused, even with a valid CRC, so a host never
-// misreads the layout
+// Version 1 and 2 frames (17 / 18 bytes, CRC at 16 / 17) and frames of any other version are refused, even with a valid CRC, so a host
+// never misreads the layout
 void test_other_versions_are_rejected() {
   uint8_t b[proto::kFrameSize];
   proto::encodeFrame(sample(), b);
-  const uint8_t others[] = {0, 1, 3};
+  const uint8_t others[] = {0, 1, 2, 4};
   for (uint8_t v : others) {
     b[0] = v;
-    b[17] = proto::crc8(b, 17); // a consistent frame of the other version
+    b[18] = proto::crc8(b, 18); // a consistent frame of the other version
     proto::Frame g;
     TEST_ASSERT_FALSE(proto::decodeFrame(b, g));
   }
@@ -71,6 +73,11 @@ void test_other_versions_are_rejected() {
   v1[16] = proto::crc8(v1, 16);
   proto::Frame g;
   TEST_ASSERT_FALSE(proto::decodeFrame(v1, g));
+  // a genuine v2 frame, padded: CRC over 0-16 at byte 17
+  uint8_t v2[proto::kFrameSize] = {0};
+  v2[0] = 2;
+  v2[17] = proto::crc8(v2, 17);
+  TEST_ASSERT_FALSE(proto::decodeFrame(v2, g));
 }
 
 void test_crc8_known_value() {
@@ -124,12 +131,14 @@ void test_features_to_frame() {
   f.status = proto::kStatusClipping;
   f.levels[2] = 9;
   f.groove = 77;
+  f.brightness = 150;
   const proto::Frame fr = toFrame(f);
   TEST_ASSERT_EQUAL_UINT16(0x7F80, fr.bpmQ88);
   TEST_ASSERT_EQUAL_UINT16(1234, fr.beatPhase);
   TEST_ASSERT_EQUAL_UINT8(proto::kStatusClipping, fr.status);
   TEST_ASSERT_EQUAL_UINT8(9, fr.level[2]);
   TEST_ASSERT_EQUAL_UINT8(77, fr.groove);
+  TEST_ASSERT_EQUAL_UINT8(150, fr.brightness);
 }
 
 int main() {

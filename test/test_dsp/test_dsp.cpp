@@ -341,6 +341,144 @@ void test_energy_tracks_loudness_changes() {
   TEST_ASSERT_TRUE_MESSAGE(atEnd < atSteady - 25, "energy should fall after the music gets quieter");
 }
 
+// Saw at 110 Hz through a resonant peak that sweeps 300 Hz -> 3 kHz -> 300 Hz once a second (an acid line or a filter sweep in a build)
+// over a steady kick. The peak slides by a fraction of a bin per hop, which band-RMS flux reads as energy arriving in the next band.
+static std::vector<float> kickWithSweep() {
+  synth::Spec sp;
+  sp.seconds = 30;
+  sp.hats = false;
+  std::vector<float> x = synth::render(sp);
+  double ph = 0;
+  for (size_t i = 0; i < x.size(); i++) {
+    const double t = i / synth::kFs;
+    double u = fmod(t, 2.0);
+    u = u > 1 ? 2 - u : u; // up and down, no jump (a jump would be a real new sound)
+    const double fc = 300 * pow(10.0, u);
+    ph += 2 * M_PI * 110 / synth::kFs;
+    double v = 0;
+    for (int k = 1; k * 110 < 5000; k++) {
+      const double d = log2(k * 110 / fc);
+      v += sin(k * ph) / k * (0.2 + 8.0 * exp(-d * d / 0.02));
+    }
+    x[i] += (float)(0.06 * v);
+  }
+  return x;
+}
+
+// Max mid onset away from the kicks (more than 60 ms after one; kicks every 0.5 s from 0.2 s)
+static int midOnsetOffKick(const std::vector<float> &x, uint8_t maxFilterBins) {
+  Config c;
+  c.fluxMaxFilterBins = maxFilterBins;
+  Analyzer a(c);
+  int mx = 0;
+  synth::run(a, x, [&](double t, Analyzer &an) {
+    if (t < 8.0)
+      return;
+    const double rel = t - 0.2;
+    if (rel - floor(rel / 0.5) * 0.5 > 0.06)
+      mx = std::max(mx, (int)an.features().onsets[1]);
+  });
+  return mx;
+}
+
+// SuperFlux vibrato suppression (Config::fluxMaxFilterBins): a sliding resonance is not an onset. Measured: 83 with plain band flux,
+// 26 with the default radius of 1 bin.
+void test_filter_sweep_is_not_an_onset() {
+  const std::vector<float> x = kickWithSweep();
+  const int plain = midOnsetOffKick(x, 0);
+  const int filtered = midOnsetOffKick(x, Config().fluxMaxFilterBins);
+  char msg[96];
+  snprintf(msg, sizeof msg, "sweep mid onset: plain %d, max-filtered %d", plain, filtered);
+  TEST_ASSERT_TRUE_MESSAGE(Config().fluxMaxFilterBins > 0, "vibrato suppression is off by default");
+  TEST_ASSERT_TRUE_MESSAGE(filtered < 40, msg);
+  TEST_ASSERT_TRUE_MESSAGE(plain > 2 * filtered, msg); // the test signal does provoke plain flux
+}
+
+// ...while real hits in the mid group still fire: every snare of a groove with snares on 2 and 4, and the sweep on top
+void test_snares_fire_with_vibrato_suppression() {
+  synth::Spec sp;
+  sp.seconds = 30;
+  sp.hats = false;
+  sp.snareAmp = 0.3;
+  Analyzer a;
+  Hysteresis gate;
+  int snaresHit = 0, lastSnare = -1;
+  synth::run(a, synth::render(sp), [&](double t, Analyzer &an) {
+    if (t < 8.0)
+      return;
+    const double rel = t - sp.startS;
+    const int n = (int)floor(rel / 0.5);
+    const int before = gate.fires;
+    gate.feed(an.features().onsets[1]);
+    if (gate.fires > before && (n & 1) && rel - n * 0.5 < 0.06 && n != lastSnare) {
+      snaresHit++;
+      lastSnare = n;
+    }
+  });
+  TEST_ASSERT_EQUAL_INT(22, snaresHit); // snares at odd beats from 8 s to 30 s
+}
+
+// Brightness = spectral centroid on a log scale, 0 at brightnessLoHz (125 Hz), 255 at brightnessHiHz (8 kHz): 42.5 per octave
+void test_brightness_of_a_sine() {
+  for (double hz : {400.0, 800.0, 1600.0, 3200.0}) {
+    Analyzer a;
+    synth::feed(a, sine(hz, 0.2, 2.0));
+    const int expected = (int)lround(42.5 * log2(hz / 125.0));
+    char msg[64];
+    snprintf(msg, sizeof msg, "%.0f Hz: brightness %d, expected %d", hz, a.features().brightness, expected);
+    TEST_ASSERT_INT_WITHIN_MESSAGE(4, expected, a.features().brightness, msg);
+  }
+}
+
+// The centroid is a ratio, so the input level does not matter (down to the noise floor); without signal it is 0
+void test_brightness_ignores_level_and_needs_signal() {
+  int b[2];
+  for (int k = 0; k < 2; k++) {
+    synth::Spec sp;
+    sp.seconds = 8;
+    sp.gainDb = k == 0 ? 0.0 : -40.0;
+    Analyzer a;
+    synth::feed(a, synth::render(sp));
+    b[k] = a.features().brightness;
+  }
+  TEST_ASSERT_INT_WITHIN(4, b[0], b[1]);
+  TEST_ASSERT_TRUE(b[0] > 0);
+  Analyzer quiet;
+  synth::feed(quiet, std::vector<float>((size_t)(2 * synth::kFs), 0.0f));
+  TEST_ASSERT_EQUAL_UINT8(0, quiet.features().brightness);
+}
+
+// A brighter mix reads brighter, and the reading is steady through the kicks: it is the centroid of the spectrum averaged over half a
+// second. The synthetic groove is the hard case (only -54 dBFS white noise between the kicks, so single hops alternate between ~100 Hz and
+// ~5 kHz, and the off-beat hats add an 8th-note swing): mean deviation 6 / 10 here, 45-50 for the centroid of single hops. On the real
+// tracks the mean deviation from a 4 s average is 3-8 (Config::brightnessS, docs/design.md).
+void test_brightness_follows_the_mix_not_the_kicks() {
+  double mean[2], dev[2];
+  for (int k = 0; k < 2; k++) {
+    synth::Spec sp;
+    sp.seconds = 10;
+    sp.hats = k == 1;
+    Analyzer a;
+    std::vector<double> v;
+    synth::run(a, synth::render(sp), [&](double t, Analyzer &an) {
+      if (t >= 4.0)
+        v.push_back(an.features().brightness);
+    });
+    double m = 0, d = 0;
+    for (double x : v)
+      m += x;
+    m /= (double)v.size();
+    for (double x : v)
+      d += fabs(x - m);
+    mean[k] = m;
+    dev[k] = d / (double)v.size();
+  }
+  char msg[96];
+  snprintf(msg, sizeof msg, "kicks %.0f (dev %.1f), kicks + hats %.0f (dev %.1f)", mean[0], dev[0], mean[1], dev[1]);
+  TEST_ASSERT_TRUE_MESSAGE(mean[1] > mean[0] + 20, msg);
+  TEST_ASSERT_TRUE_MESSAGE(dev[0] < 15 && dev[1] < 15, msg);
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_band_mapping);
@@ -357,5 +495,10 @@ int main() {
   RUN_TEST(test_clipping_flag);
   RUN_TEST(test_chunking_does_not_matter);
   RUN_TEST(test_energy_tracks_loudness_changes);
+  RUN_TEST(test_filter_sweep_is_not_an_onset);
+  RUN_TEST(test_snares_fire_with_vibrato_suppression);
+  RUN_TEST(test_brightness_of_a_sine);
+  RUN_TEST(test_brightness_ignores_level_and_needs_signal);
+  RUN_TEST(test_brightness_follows_the_mix_not_the_kicks);
   return UNITY_END();
 }
