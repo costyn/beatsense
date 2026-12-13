@@ -30,6 +30,7 @@ struct Features {
   uint8_t energy = 128;     // slow energy relative to the long-term average, 128 = average
   uint8_t status = 0;       // proto::kStatus* bits
   uint8_t groove = 0;       // kick-driven groove present right now (docs/design.md, "Groove level"); 0 without signal
+  uint8_t brightness = 0;   // spectral centroid of the recent spectrum, log scale (docs/design.md, "Brightness"); 0 without signal
   float breakdownRatio = 1.0f; // low-band short / long amplitude (breakdownEnter / breakdownExit compare against it); not in the I2C frame.
                                // 1.0 (neutral) while there is no signal or the averages have not started
 };
@@ -64,6 +65,11 @@ struct Config {
                                   // nepers of flux (the bands sit near -60 dBFS, in the linear part of ln(1 + logGain * x)), so a floor of
                                   // 1.0 pinned the divisor and the output at 14-21. In that linear part flux is proportional to
                                   // amplitude, so the floor is also an amplitude threshold: room noise stays well below it.
+  // SuperFlux-style vibrato suppression (Boeck & Widmer, DAFx 2013) for the mid and high groups: their flux is computed per FFT bin against
+  // the maximum of the previous frame over +-this many bins, so a pitch that slides by a bin or two (vibrato, a glide crossing a band edge)
+  // does not count as an onset. 0 = plain flux of the band RMS (as the low group always is: its bins are 43 Hz wide, a kick does not slide
+  // across them, and the tempo input depends on it most).
+  uint8_t fluxMaxFilterBins = 1;
 
   // --- Noise gate / signal present ---
   float gateDb = -66.0f;         // RMS in dBFS (sine-referenced); host-adjustable
@@ -167,6 +173,12 @@ struct Config {
   uint8_t barSustainBars = 4;     // ...at this many bar boundaries in a row before the grid moves (once, at a beat boundary)
   float energyShortS = 15.0f;     // ~8 bars at 125 BPM
   float energyLongS = 180.0f;
+  // --- Brightness: magnitude-weighted spectral centroid of the spectrum averaged over brightnessS (the numerator and denominator are
+  // averaged separately, so it is the centroid of the recent average spectrum and does not jump with every kick), mapped log2 from
+  // brightnessLoHz (0) to brightnessHiHz (255).
+  float brightnessS = 0.5f;
+  float brightnessLoHz = 125.0f;  // 6 octaves, 42.5 per octave. Measured on six tracks: 185 Hz - 5.3 kHz, p5-p95 600 Hz - 3.7 kHz
+  float brightnessHiHz = 8000.0f; // (white noise: ~5.5 kHz)
 };
 
 class Analyzer {
@@ -210,6 +222,8 @@ private:
   void estimateTempo(float &bpm, float &score, float &rawScore, float &currentRaw);
   void updateBreakdown(float lowAmp);
   void updateGroove(float lowAmp);
+  void updateBrightness(float num, float den);
+  float maxFilteredFlux(size_t band) const;
   float continuityGain(float bpm) const;
   bool isHarmonicRatio(float cand, float cur) const;
   void measurePhase();
@@ -243,6 +257,10 @@ private:
   size_t bandHi_[Config::kBands]; // [lo, hi) FFT bins
   float bandLog_[Config::kBands] = {0};
   float prevBandLog_[Config::kBands] = {0};
+  float binLog_[Config::kFftSize / 2] = {0}; // ln(1 + logGain * |X|) per bin (mid and high groups only), for vibrato suppression
+  float prevBinLog_[Config::kFftSize / 2] = {0};
+  float brightNum_ = 0, brightDen_ = 0; // averaged sum(f * |X|) and sum(|X|) for the centroid
+  bool brightInit_ = false;
   bool havePrevBands_ = false;
   float flux_[Config::kGroups] = {0};     // mean positive log-increase of the group's bands (nepers)
   float fluxMean_[Config::kGroups] = {0}; // slow mean of the flux
@@ -321,7 +339,7 @@ private:
 
   // Derived time constants (per hop)
   float levelDecay_, agcAttack_, agcDecay_, fluxMeanAlpha_, onsetPeakDecay_, energyShortAlpha_, confRiseAlpha_, confFallAlpha_;
-  float bdShortAlpha_, bdLongAlpha_, bdHeldAlpha_, grooveHpAlpha_, grooveCorrAlpha_, grooveCorr2Alpha_;
+  float bdShortAlpha_, bdLongAlpha_, bdHeldAlpha_, grooveHpAlpha_, grooveCorrAlpha_, grooveCorr2Alpha_, brightAlpha_;
 };
 
 // Frame as sent over I2C
@@ -340,6 +358,7 @@ inline proto::Frame toFrame(const Features &f) {
   }
   fr.energy = f.energy;
   fr.groove = f.groove;
+  fr.brightness = f.brightness;
   return fr;
 }
 

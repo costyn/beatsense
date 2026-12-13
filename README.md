@@ -4,7 +4,7 @@ Firmware and DSP for an audio-analysis daughterboard: an **M5Stack StampS3** (ES
 **tempo, beat phase, band levels, onsets and a slow energy value** over **I2C** to an LED controller (built for Lumifera, usable by any I2C host).
 The analysis is a portable C++ library with no Arduino dependency, so it is unit-tested and tuned on a laptop, with synthetic audio or real WAV files.
 
-State, not events: the host polls an 18-byte frame and gets the beat phase _as of the moment of the read_, so the poll rate only affects smoothness.
+State, not events: the host polls a 19-byte frame and gets the beat phase _as of the moment of the read_, so the poll rate only affects smoothness.
 
 ## Status (2026-10-10)
 
@@ -81,14 +81,14 @@ Notes:
 WS is on G3, a strapping pin (JTAG source select). It only matters with a specific eFuse setting, so it's fine on a stock StampS3;
 the prototype uses it.
 
-## I2C protocol (version 2)
+## I2C protocol (version 3)
 
 Slave, 7-bit address **0x42** (configurable in `src/config.h`), 400 kHz. Defined in [`include/beatsense_protocol.h`](include/beatsense_protocol.h)
 (MIT licensed, with encode/decode/CRC helpers). **Any read returns this frame from offset 0**; multi-byte fields are little-endian.
 
 | Offset | Field               | Type     | Meaning                                                                                       |
 | ------ | ------------------- | -------- | --------------------------------------------------------------------------------------------- |
-| 0      | `version`           | u8       | protocol version (2)                                                                          |
+| 0      | `version`           | u8       | protocol version (3)                                                                          |
 | 1      | `status`            | u8       | bit0 signal present, bit1 beat locked, bit2 clipping, bit3 breakdown (kick gone, tempo held), bit4 bass gone (like bit3, clears sooner) |
 | 2      | `bpm`               | u16 Q8.8 | tempo                                                                                         |
 | 4      | `beatPhase`         | u16      | 0-65535 = position within the current beat at the time of the read (0 = the beat)             |
@@ -99,7 +99,8 @@ Slave, 7-bit address **0x42** (configurable in `src/config.h`), 400 kHz. Defined
 | 12     | `onsetLow/Mid/High` | 3 x u8   | peak onset strength since the previous read (cleared on read)                                 |
 | 15     | `energy`            | u8       | slow (~8 bar) energy relative to the long-term average, 128 = average                         |
 | 16     | `groove`            | u8       | 0-255: how much kick-driven groove is present right now (a state, raw, see design.md)         |
-| 17     | `crc`               | u8       | CRC-8 (poly 0x07, init 0) over bytes 0-16                                                     |
+| 17     | `brightness`        | u8       | spectral centroid, log scale: 0 = 125 Hz, 255 = 8 kHz (42.5 per octave); 0 without signal     |
+| 18     | `crc`               | u8       | CRC-8 (poly 0x07, init 0) over bytes 0-17                                                     |
 
 Write `[register, value]`:
 
@@ -110,8 +111,10 @@ Write `[register, value]`:
 | 0x12 latency offset | int8 ms, shifts `beatPhase` ahead (positive) to cover the host's display latency |
 | 0x13 tap            | "a beat is now": sets the phase, two taps set the tempo                          |
 
-The CRC and version byte let a host reject garbage when no board is fitted. Version 2 added `groove` and moved the CRC from byte 16 to
-17 (the frame grew from 17 to 18 bytes); a v1 frame is rejected by a v2 host and vice versa.
+The CRC and version byte let a host reject garbage when no board is fitted. Version 2 added `groove` (CRC from byte 16 to 17, 18 bytes),
+version 3 added `brightness` (CRC at byte 18, 19 bytes); a host rejects a frame of any other version.
+`brightness` is the "colour" of the mix over the last half second, independent of the level: music mostly reads 100-215 (600 Hz-3.7 kHz),
+a filter opening in a build raises it, and a breakdown without the kick usually too. Hosts ease it themselves.
 `groove` is 0 without signal, a breakdown or a steady kick, and 255 in a full groove; it reacts within about a second and is deliberately
 not smoothed or debounced, so hosts should ease it themselves (slowly down, quickly up). Tempo is folded into 80-170 BPM (174 is reported as 87).
 
@@ -129,11 +132,12 @@ The firmware prints the features as CSV at about 20 Hz over USB serial (`BEATSEN
 
 ```
 g++ -std=c++14 -O2 -Iinclude -Ilib/beatsense/src -Itest/support tools/analyze_wav/main.cpp lib/beatsense/src/beatsense/analyzer.cpp -o analyze_wav
-./analyze_wav song.wav > song.csv            # per-hop CSV: time, onsets, bpm, phase, confidence, levels, energy, status, breakdown, bd_ratio, groove
+./analyze_wav song.wav > song.csv            # per-hop CSV: time, onsets, bpm, phase, confidence, levels, energy, status, breakdown, bd_ratio, groove, brightness
 ./analyze_wav song.wav --gain-db -20 > quiet.csv
 ./analyze_wav song.wav --summary             # short text report instead of the CSV (see below)
 ./analyze_wav song.wav --clicks clicks.wav   # the song with a click on every predicted beat
 ./analyze_wav song.wav --summary --csv song.csv   # report on stdout, CSV to a file ("-" = stdout)
+./analyze_wav song.wav --summary --max-filter 0   # compare settings of Config::fluxMaxFilterBins (vibrato suppression)
 python3 tools/plot.py song.csv [song.png]    # needs matplotlib
 python3 tools/plot.py song.csv --from 110 --to 125   # zoom; windows under 30 s also mark the predicted beats
 ```
@@ -144,11 +148,15 @@ python3 tools/plot.py song.csv --from 110 --to 125   # zoom; windows under 30 s 
 - `--summary` prints: time to first lock, % of time locked, tempo segments (start-end, median BPM; wobbles under 2 s are merged),
   the number of bar re-alignments (and when, up to 10), the standard deviation of the beat period after the first lock (ms),
   confidence min / median after the first lock, for each onset and level output the % of frames at 255 and the 50th / 95th percentile
-  (frames with signal only), and energy min / median / max, plus the breakdown segments (start-end, duration) and their count, and the groove level over the locked frames (p10, p50, % of the time below 0.3). Short enough to paste into a chat.
+  (frames with signal only), and energy min / median / max, plus the breakdown segments (start-end, duration) and their count, and the groove level over the locked frames (p10, p50, % of the time below 0.3), brightness p5 / p50 / p95, and per onset group the
+  triggers per minute while locked (a host gate: fires at 160, re-arms below 80) with the % of them on the 8th-note grid of the beat
+  clock (within 1/16 beat; random onsets would score 25%). Short enough to paste into a chat.
 - `plot.py --from S --to S` zooms into a window. Onsets and levels are thin, semi-transparent lines drawn low, mid, high; in windows
   under 30 s the predicted beats (where `beat_phase` wraps) are vertical lines in every panel. Breakdown segments are shaded in every
-  panel and a bottom panel shows `bd_ratio` against the enter / exit thresholds (older CSVs without the two columns still plot), with the `groove` level (0-1) drawn in the same panel when the CSV has it.
-- The CSV's last three columns: `breakdown` (the status bit, 0/1), `bd_ratio` (low-band short / long amplitude; 1.000 without signal) and `groove` (0-255, the frame's groove level).
+  panel and a bottom panel shows `bd_ratio` against the enter / exit thresholds (older CSVs without the two columns still plot), with the `groove` level (0-1) drawn in the same panel when the CSV has it; `brightness` (0-1) joins confidence and energy.
+- The CSV's last four columns: `breakdown` (the status bit, 0/1), `bd_ratio` (low-band short / long amplitude; 1.000 without signal), `groove` (0-255, the frame's groove level) and `brightness` (0-255).
+  The firmware's serial CSV has two more: `hop_us_mean` and `hop_us_max`, the processing time per hop over the 50 ms print period
+  (budget: one hop, 11.6 ms).
 
 WAV input: 22050 Hz (used as is) or 44100 Hz (decimated by 2), 16/24/32-bit PCM or 32-bit float, mono or stereo (averaged).
 Convert anything else: `ffmpeg -i song.mp3 -ac 1 -ar 22050 song.wav`. Put recordings in `test/audio/` (git-ignored).

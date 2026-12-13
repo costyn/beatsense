@@ -40,6 +40,31 @@ Add the host's own render latency through `kRegLatencyMs` (int8 ms, positive = p
    `onsetOutFloor` = 0.5 / 0.2 / 0.04 nepers for low / mid / high, so noise cannot fill the range; see "Output scaling"), peak-held
    between I2C reads. The bar accent (stage 11) and the tempo/phase input are not affected: they use the raw onset and a separate
    follower with the 1.0 floor (`onsetPeakFloor`).
+   *Vibrato suppression in the mid and high groups* (SuperFlux, Boeck & Widmer, DAFx 2013; `Config::fluxMaxFilterBins` = 1). Their bands'
+   flux is computed per FFT bin, `ln(1 + 1000 * |X[k]|)`, against the **maximum of the previous frame over bins k-1..k+1**, then averaged
+   over the band's bins (a broadband attack raises every bin by the same log ratio, so the scale matches the band-RMS flux, and none of the
+   onset floors or tests needed changing). A partial that slides by up to a bin per hop (43 Hz per 11.6 ms: vibrato, a glide, a resonant
+   filter sweep) finds its own previous energy next door and adds nothing; band-RMS flux reads the same slide as energy arriving in the
+   next band. The low group keeps the band-RMS flux: its bins are as wide as a kick's pitch drop, and the tempo input relies on it most.
+   Synthetic (`test_filter_sweep_is_not_an_onset`): a saw through a resonance sweeping 300 Hz - 3 kHz once a second gives mid onsets of 83
+   with plain flux, 26 with radius 1 (2: 18); a steady 5.5 Hz vibrato of +-3% gave no onsets either way (the slow mean removes its regular
+   flux). Snares still fire every time (`test_snares_fire_with_vibrato_suppression`). Six real tracks, mid group, triggers per minute
+   while locked (gate 160 / 80) and the share on the 8th-note grid (within 1/16 beat; random = 25%), plain -> radius 1:
+
+   | Track | mid / min | on grid | high / min | on grid |
+   |---|---|---|---|---|
+   | Satory | 208 -> 174 | 59 -> 63% | 181 -> 151 | 72 -> 74% |
+   | Time Bender | 220 -> 186 | 66 -> 70% | 176 -> 146 | 80 -> 83% |
+   | Beirut remix | 174 -> 140 | 52 -> 57% | 175 -> 166 | 51 -> 53% |
+   | Kuruka | 155 -> 139 | 52 -> 54% | 155 -> 140 | 49 -> 49% |
+   | Concrete | 114 -> 107 | 98 -> 99% | 128 -> 114 | 94 -> 95% |
+   | Vapour | 106 -> 94 | 78 -> 80% | 164 -> 157 | 92 -> 94% |
+
+   Off-grid mid triggers fall 13-28%, on-grid ones 5-12%. Some of the latter may be real (a repeated note at the same pitch whose previous
+   frame still rings is suppressed by design); without onset annotations that cannot be told apart. Tempo segments and locked time are
+   unchanged; bar re-alignments 1 -> 0 (Satory) and 7 -> 6 (Time Bender); confidence min after lock fell on Kuruka (31 -> 2, median 253 ->
+   246) and Concrete (24 -> 15, median 255). Radius 2 removes more (mid triggers a further 4-17% down) but cost Kuruka's median confidence
+   (229), so 1 it is. Cost: ~250 `logf` + the 3-bin max per hop, 2 KB of state.
 5. **Signal gate.** Frame RMS in dBFS (sine-referenced) against `gateDb` = -66 dBFS (INMP441 noise floor is about -87). On at gate + 4 dB,
    off after 0.6 s below gate. Without signal: levels and onsets are 0 and confidence decays.
 6. **Levels + AGC.** Group amplitude, VU-smoothed (instant attack, 120 ms release), divided by a per-group peak follower (attack 10 ms,
@@ -222,11 +247,24 @@ Add the host's own render latency through `kRegLatencyMs` (int8 ms, positive = p
     rest of the break, still low with a 60 Hz bass note playing (energy but no repetition), back to 0.85 within 1 s of the kick returning,
     a clear dip in a one-bar drop, 0 without signal.
 
+14. **Brightness** (`Features::brightness`, frame byte 17). The magnitude-weighted spectral centroid, `sum(f * |X|) / sum(|X|)` over bins
+    1-255, of the spectrum averaged over `brightnessS` = 0.5 s: numerator and denominator are averaged separately, so it is the centroid of
+    the recent average spectrum. The centroid of single hops swings with every kick (on the synthetic groove, where only noise fills the gaps
+    between kicks: mean deviation 45-50 units; with the averaging 6-10). Mapped log2 from `brightnessLoHz` 125 Hz (0) to `brightnessHiHz`
+    8 kHz (255), 42.5 per octave. A ratio, so independent of the input level (same reading at 0 and -40 dB); 0 without signal.
+    *Range*, six tracks (line level): 185 Hz - 5.3 kHz, p5-p95 600 Hz - 3.7 kHz (u8 ~100-215); white noise ~5.5 kHz. The first range,
+    200 Hz - 6.4 kHz, pinned Concrete at 0 for the kick-and-bass section after its first break (the centroid sits at 185-195 Hz there).
+    *Smoothing*: mean deviation from a 4 s average on the tracks is 3-8 units at 0.5 s (5-13 at 0.25 s, 2-5 at 1 s), against a slow
+    spread (p5-p95 of that average) of 55-110 units; 1 s would also flatten Concrete's darkest stretch (p5 86 -> 92). The host eases
+    further if it wants. *Room mic*: a small speaker rolls off the lows, so the lamp will probably read brighter than the line-level WAVs;
+    nothing in the analyzer depends on the absolute value, but a host's colour mapping might want a check on hardware.
+
 ## Protocol
 
-`include/beatsense_protocol.h` (MIT). Version 2 is an 18-byte frame: `groove` at byte 16, CRC-8 over bytes 0-16 at byte 17. Version 1 was
-17 bytes with the CRC at byte 16 (no `groove`). The version byte is checked together with the CRC, so a v2 host never accepts a v1 frame
-and the other way round. Status bit 3 (breakdown) is unchanged and keeps its meaning (tempo hold); `groove` is a separate, finer signal.
+`include/beatsense_protocol.h` (MIT). Version 3 is a 19-byte frame: `brightness` at byte 17, CRC-8 over bytes 0-17 at byte 18. Version 2
+was 18 bytes (`groove` at 16, CRC at 17), version 1 17 bytes (CRC at 16). The version byte is checked together with the CRC, so a host
+never accepts a frame of another version. Lumifera keeps a copy of the header (`src/music/beatsense_protocol.h`), which has to be updated
+with each version. Status bit 3 (breakdown) is unchanged and keeps its meaning (tempo hold); `groove` is a separate, finer signal.
 The firmware copies `groove` from the last hop like `levels` and `energy` (a state: `onRequest()` neither holds nor resets it).
 
 ## Output scaling
@@ -258,8 +296,10 @@ overplot 86 frames/s into ~1200 px, which makes sparse peaks look like a solid b
 
 ## Cost
 
-`sizeof(Analyzer)` is about 20 KB (static). Per hop: FFT + bands (~0.1 ms on the S3, estimated), the autocorrelation every 22 frames
-is ~140k multiply-adds (~2 ms), phase every 4 frames ~1.5k interpolations. Budget is 11.6 ms per hop; measure on hardware.
+`sizeof(Analyzer)` is about 22 KB (static). Per hop: FFT + bands (~0.1 ms on the S3, estimated), the per-bin log and max filter of the
+mid and high groups (~250 `logf`), the centroid (255 `sqrtf`), the autocorrelation every 22 frames ~140k multiply-adds (~2 ms), phase
+every 4 frames ~1.5k interpolations. Budget is 11.6 ms per hop. The firmware's debug CSV prints the measured processing time per hop
+(`hop_us_mean`, `hop_us_max` over each 50 ms print period); not yet read on hardware.
 
 ## FFT backend seam
 

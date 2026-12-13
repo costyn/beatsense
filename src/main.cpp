@@ -53,7 +53,7 @@ static void i2sInit() {
 }
 
 // ---------- I2C slave ----------
-// Read: always the 18-byte frame (beatsense::proto::kFrameSize). beatPhase is advanced by the time since the frame was produced, so it
+// Read: always the 19-byte frame (beatsense::proto::kFrameSize). beatPhase is advanced by the time since the frame was produced, so it
 // refers to "now" at the moment of the request. onset fields are the peak since the previous read; groove is a state, sent as is.
 static void onRequest() {
   beatsense::proto::Frame f;
@@ -119,12 +119,20 @@ static void applyPending() {
 static void audioTask(void *) {
   static int32_t samples[HOP_SAMPLES];
   uint32_t lastDebug = 0;
+  // Processing time per hop (applyPending + Analyzer::process), mean and peak over the debug period. The budget is one hop, 11.6 ms; a
+  // Wi-Fi stack on the other core or a heavier analysis shows up here first.
+  uint32_t hopUsSum = 0, hopUsMax = 0, hops = 0;
   for (;;) {
     size_t bytes = 0;
     if (i2s_read(I2S_NUM_0, samples, sizeof samples, &bytes, portMAX_DELAY) != ESP_OK || bytes != sizeof samples) continue;
     const int64_t now = esp_timer_get_time();
     applyPending();
     analyzer.process(samples, HOP_SAMPLES);
+    const uint32_t hopUs = (uint32_t)(esp_timer_get_time() - now);
+    hopUsSum += hopUs;
+    if (hopUs > hopUsMax)
+      hopUsMax = hopUs;
+    hops++;
     const beatsense::Features f = analyzer.features();
     portENTER_CRITICAL(&gMux);
     gFrame = beatsense::toFrame(f);
@@ -138,12 +146,17 @@ static void audioTask(void *) {
     const uint32_t ms = millis();
     if (ms - lastDebug >= DEBUG_PERIOD_MS) {
       lastDebug = ms;
-      Serial.printf("%.3f,%u,%u,%u,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.3f,%u\n", analyzer.frameCount() * 256.0 / SAMPLE_RATE, f.onsets[0],
-                    f.onsets[1], f.onsets[2], f.bpm, f.beatPhase, f.beatCount, f.beatInBar, f.confidence, f.levels[0], f.levels[1],
-                    f.levels[2], f.energy, f.status, (f.status & beatsense::proto::kStatusBreakdown) ? 1u : 0u, f.breakdownRatio, f.groove);
+      Serial.printf("%.3f,%u,%u,%u,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.3f,%u,%u,%u,%u\n", analyzer.frameCount() * 256.0 / SAMPLE_RATE,
+                    f.onsets[0], f.onsets[1], f.onsets[2], f.bpm, f.beatPhase, f.beatCount, f.beatInBar, f.confidence, f.levels[0],
+                    f.levels[1], f.levels[2], f.energy, f.status, (f.status & beatsense::proto::kStatusBreakdown) ? 1u : 0u,
+                    f.breakdownRatio, f.groove, f.brightness, hops ? hopUsSum / hops : 0u, hopUsMax);
+      hopUsSum = hopUsMax = hops = 0;
     }
 #else
     (void)lastDebug;
+    (void)hopUsSum;
+    (void)hopUsMax;
+    (void)hops;
 #endif
   }
 }
@@ -156,7 +169,7 @@ void setup() {
 #if BEATSENSE_DEBUG_CSV
   Serial.begin(115200);
   Serial.println("time_s,onset_low,onset_mid,onset_high,bpm,beat_phase,beat_count,beat_in_bar,confidence,level_low,level_mid,level_high,"
-                 "energy,status,breakdown,bd_ratio,groove");
+                 "energy,status,breakdown,bd_ratio,groove,brightness,hop_us_mean,hop_us_max");
 #endif
 
   i2sInit();

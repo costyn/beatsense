@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: EUPL-1.2
-"""Plot the CSV written by analyze_wav: onsets, tempo, beat phase, confidence, levels, and (if the CSV has them) breakdowns and the groove level.
+"""Plot the CSV written by analyze_wav: onsets, tempo, beat phase, confidence, levels, and (if the CSV has them) brightness, breakdowns and
+the groove level.
 
     python3 tools/plot.py song.csv [out.png] [--from S] [--to S]
 
@@ -73,7 +74,9 @@ def main():
     ax[3].plot(t, [c / 255 for c in col("confidence")], label="confidence")
     ax[3].plot(t, [(int(float(s)) >> 1) & 1 for s in col("status")], label="locked", linestyle="--")
     ax[3].plot(t, [e / 255 for e in col("energy")], label="energy", alpha=0.6)
-    ax[3].legend(loc="upper right", ncol=3)
+    if "brightness" in rows[0]:  # CSVs from before protocol v3 don't have it
+        ax[3].plot(t, [b / 255 for b in col("brightness")], label="brightness", alpha=0.8)
+    ax[3].legend(loc="upper right", ncol=4)
 
     for name, color, z in (("level_low", "tab:red", 1), ("level_mid", "tab:green", 2), ("level_high", "tab:blue", 3)):
         ax[4].plot(t, col(name), label=name, color=color, linewidth=0.6, alpha=0.6, zorder=z)

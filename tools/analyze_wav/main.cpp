@@ -2,13 +2,16 @@
 // Run a WAV file through the Analyzer exactly as the firmware would and print one CSV row per hop (11.6 ms).
 //
 // Build (from the repo root):
-//   g++ -std=c++14 -O2 -Iinclude -Ilib/beatsense/src -Itest/support tools/analyze_wav/main.cpp lib/beatsense/src/beatsense/analyzer.cpp -o analyze_wav
+//   g++ -std=c++14 -O2 -Iinclude -Ilib/beatsense/src -Itest/support tools/analyze_wav/main.cpp lib/beatsense/src/beatsense/analyzer.cpp -o
+//   analyze_wav
 // Run:
 //   ./analyze_wav song.wav > song.csv        (22050 or 44100 Hz, 16/24/32-bit PCM or float, mono or stereo)
 //   ./analyze_wav song.wav --gain-db -20     (simulate a quieter room)
 //   ./analyze_wav song.wav --summary         (short text report instead of the CSV)
-//   ./analyze_wav song.wav --clicks out.wav  (the song with a click on every predicted beat, to check sync by ear; lower pitch in a breakdown)
+//   ./analyze_wav song.wav --clicks out.wav  (the song with a click on every predicted beat, to check sync by ear; lower pitch in a
+//   breakdown)
 //   ./analyze_wav song.wav --summary --csv song.csv   (both)
+//   ./analyze_wav song.wav --max-filter 1    (Config::fluxMaxFilterBins, to compare vibrato suppression settings)
 //   python3 tools/plot.py song.csv
 #include <algorithm>
 #include <math.h>
@@ -168,11 +171,41 @@ void summary(const std::vector<Row> &rows, const std::vector<double> &beatTimes,
       printf("groove over locked frames (0-255): p10 %.0f, p50 %.0f, below 0.3: %.1f%% of the time\n", pct(gr, 10), pct(gr, 50),
              100.0 * low / gr.size());
   }
-  std::vector<double> en;
+  std::vector<double> en, br;
   for (const Row &r : rows) {
-    if (r.f.status & proto::kStatusSignal) en.push_back(r.f.energy);
+    if (r.f.status & proto::kStatusSignal) {
+      en.push_back(r.f.energy);
+      br.push_back(r.f.brightness);
+    }
   }
   printf("energy: min %.0f, median %.0f, max %.0f\n", pct(en, 0), pct(en, 50), pct(en, 100));
+  printf("brightness: p5 %.0f, p50 %.0f, p95 %.0f\n", pct(br, 5), pct(br, 50), pct(br, 95));
+  // Onset triggers as a host would count them (>= 160 fires, < 80 re-arms), and how many of them land on the 8th-note grid of the beat
+  // clock (within 1/16 beat; random onsets would score 25%). Extra triggers off the grid are what vibrato suppression should remove.
+  printf("onset triggers while locked: per minute, %% on the 8th grid\n");
+  for (int g = 0; g < 3; g++) {
+    size_t n = 0, onGrid = 0, locked = 0;
+    bool armed = true;
+    for (const Row &r : rows) {
+      const uint8_t x = r.f.onsets[g];
+      if (armed && x >= 160) {
+        armed = false;
+        if (r.f.status & proto::kStatusLocked) {
+          n++;
+          const double ph = r.f.beatPhase / 65536.0 * 2.0; // in 8ths
+          const double d = fabs(ph - floor(ph + 0.5));
+          if (d <= 0.125)
+            onGrid++;
+        }
+      } else if (x < 80) {
+        armed = true;
+      }
+      if (r.f.status & proto::kStatusLocked)
+        locked++;
+    }
+    const double minutes = locked * (double)beatsense::Config::kHop / 22050.0 / 60.0;
+    printf("  %-10s %6.1f  %5.1f%%\n", names[g], minutes > 0 ? n / minutes : 0.0, n ? 100.0 * onGrid / n : 0.0);
+  }
 }
 
 // Click track: a short decaying sine on every predicted beat, louder with a higher pitch on beatInBar 0
@@ -195,11 +228,14 @@ int main(int argc, char **argv) {
   const char *in = nullptr, *clicksPath = nullptr, *csvPath = nullptr;
   float gainDb = 0;
   bool wantSummary = false;
+  int maxFilter = -1;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--gain-db") && i + 1 < argc) gainDb = (float)atof(argv[++i]);
     else if (!strcmp(argv[i], "--clicks") && i + 1 < argc) clicksPath = argv[++i];
     else if (!strcmp(argv[i], "--csv") && i + 1 < argc) csvPath = argv[++i];
     else if (!strcmp(argv[i], "--summary")) wantSummary = true;
+    else if (!strcmp(argv[i], "--max-filter") && i + 1 < argc)
+      maxFilter = atoi(argv[++i]);
     else if (argv[i][0] != '-' && !in) in = argv[i];
     else {
       fprintf(stderr, "unknown argument %s\n", argv[i]);
@@ -208,7 +244,7 @@ int main(int argc, char **argv) {
     }
   }
   if (!in) {
-    fprintf(stderr, "usage: %s file.wav [--gain-db dB] [--summary] [--csv out.csv|-] [--clicks out.wav]\n", argv[0]);
+    fprintf(stderr, "usage: %s file.wav [--gain-db dB] [--summary] [--csv out.csv|-] [--clicks out.wav] [--max-filter bins]\n", argv[0]);
     return 2;
   }
   wav::Audio audio;
@@ -234,7 +270,10 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  beatsense::Analyzer a;
+  beatsense::Config cfg;
+  if (maxFilter >= 0)
+    cfg.fluxMaxFilterBins = (uint8_t)maxFilter;
+  beatsense::Analyzer a(cfg);
   const size_t hop = beatsense::Config::kHop;
   const double fs = a.config().sampleRate;
   std::vector<float> clicks = audio.original;
@@ -245,16 +284,16 @@ int main(int argc, char **argv) {
   bool havePrev = false;
   if (csv) {
     fprintf(csv, "time_s,onset_low,onset_mid,onset_high,bpm,beat_phase,beat_count,beat_in_bar,confidence,level_low,level_mid,level_high,"
-                 "energy,status,breakdown,bd_ratio,groove\n");
+                 "energy,status,breakdown,bd_ratio,groove,brightness\n");
   }
   for (size_t i = 0; i + hop <= slots.size(); i += hop) {
     a.process(&slots[i], hop);
     const beatsense::Features &f = a.features();
     const double t = (double)(i + hop) / fs;
     if (csv) {
-      fprintf(csv, "%.4f,%u,%u,%u,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.3f,%u\n", t, f.onsets[0], f.onsets[1], f.onsets[2], f.bpm, f.beatPhase,
-              f.beatCount, f.beatInBar, f.confidence, f.levels[0], f.levels[1], f.levels[2], f.energy, f.status,
-              (f.status & beatsense::proto::kStatusBreakdown) ? 1u : 0u, f.breakdownRatio, f.groove);
+      fprintf(csv, "%.4f,%u,%u,%u,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.3f,%u,%u\n", t, f.onsets[0], f.onsets[1], f.onsets[2], f.bpm,
+              f.beatPhase, f.beatCount, f.beatInBar, f.confidence, f.levels[0], f.levels[1], f.levels[2], f.energy, f.status,
+              (f.status & beatsense::proto::kStatusBreakdown) ? 1u : 0u, f.breakdownRatio, f.groove, f.brightness);
     }
     if (wantSummary) rows.push_back(Row{t, f});
     if (a.barRealignments() != prevRealigns) {
