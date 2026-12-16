@@ -95,6 +95,10 @@ algorithm, work from the papers (Ellis 2007, Stark et al. 2009).
 
 **Later**
 
+- **Tempo hold on a groove collapse**, only if the lamp visibly drifts in breaks. Seen once live (2026-12-16): the kick stopped, a
+  bassline kept the low band at ~50% (the breakdown bit needs < 40%), so no tempo hold and the lock dropped after ~6 s. The groove byte
+  did go to 0 and the BPM held. The user is happy with how breaks look, so leave it alone.
+
 - **Browser flashing** (ESP Web Tools, a manifest per board on GitHub Pages). Only relevant if beatsense becomes something other people
   build, but it makes "flash it" a one-click step.
 
