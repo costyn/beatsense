@@ -418,65 +418,92 @@ void test_snares_fire_with_vibrato_suppression() {
   TEST_ASSERT_EQUAL_INT(22, snaresHit); // snares at odd beats from 8 s to 30 s
 }
 
-// Brightness = spectral centroid on a log scale, 0 at brightnessLoHz (125 Hz), 255 at brightnessHiHz (8 kHz): 42.5 per octave
+// The centroid of a sine is its frequency (the brightness byte is that in octaves against its long-term average, 64 per octave)
 void test_brightness_of_a_sine() {
   for (double hz : {400.0, 800.0, 1600.0, 3200.0}) {
     Analyzer a;
     synth::feed(a, sine(hz, 0.2, 2.0));
-    const int expected = (int)lround(42.5 * log2(hz / 125.0));
     char msg[64];
-    snprintf(msg, sizeof msg, "%.0f Hz: brightness %d, expected %d", hz, a.features().brightness, expected);
-    TEST_ASSERT_INT_WITHIN_MESSAGE(4, expected, a.features().brightness, msg);
+    snprintf(msg, sizeof msg, "%.0f Hz: centroid %.0f Hz", hz, a.features().centroidHz);
+    TEST_ASSERT_FLOAT_WITHIN_MESSAGE(hz * 0.03, hz, a.features().centroidHz, msg);
   }
 }
 
-// The centroid is a ratio, so the input level does not matter (down to the noise floor); without signal it is 0
+// One octave up reads ~64 above the average, one octave below the average ~64 under it; the average follows slowly (180 s window)
+void test_brightness_is_relative_to_the_average() {
+  Analyzer a;
+  synth::feed(a, sine(400.0, 0.2, 20.0));
+  TEST_ASSERT_INT_WITHIN(2, 128, a.features().brightness);
+  synth::feed(a, sine(800.0, 0.2, 2.0)); // the average has moved 2/22 octave by now: 128 + 64 * (1 - 2/22) = 186
+  TEST_ASSERT_INT_WITHIN(4, 186, a.features().brightness);
+  synth::feed(a, sine(200.0, 0.2, 2.0)); // 2 s an octave up and 2 s an octave down: the average is back at ~400 Hz, 128 - 64 = 64
+  TEST_ASSERT_INT_WITHIN(4, 64, a.features().brightness);
+}
+
+// The centroid is a ratio, so the input level does not matter (down to the noise floor); without signal the byte is neutral (128), the
+// centroid 0, and the average is kept for when the music returns
 void test_brightness_ignores_level_and_needs_signal() {
-  int b[2];
+  float hz[2];
   for (int k = 0; k < 2; k++) {
     synth::Spec sp;
     sp.seconds = 8;
     sp.gainDb = k == 0 ? 0.0 : -40.0;
     Analyzer a;
     synth::feed(a, synth::render(sp));
-    b[k] = a.features().brightness;
+    hz[k] = a.features().centroidHz;
   }
-  TEST_ASSERT_INT_WITHIN(4, b[0], b[1]);
-  TEST_ASSERT_TRUE(b[0] > 0);
-  Analyzer quiet;
-  synth::feed(quiet, std::vector<float>((size_t)(2 * synth::kFs), 0.0f));
-  TEST_ASSERT_EQUAL_UINT8(0, quiet.features().brightness);
+  TEST_ASSERT_TRUE(hz[0] > 0);
+  TEST_ASSERT_FLOAT_WITHIN(0.1, 0.0, log2f(hz[1] / hz[0])); // within a tenth of an octave
+  Analyzer a;
+  synth::feed(a, sine(400.0, 0.2, 10.0));
+  synth::feed(a, std::vector<float>((size_t)(5 * synth::kFs), 0.0f));
+  TEST_ASSERT_EQUAL_UINT8(128, a.features().brightness);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, a.features().centroidHz);
+  synth::feed(a, sine(800.0, 0.2, 2.0)); // the average is still 400 Hz, not reset by the silence: 128 + 64 * (1 - 2/12) = 181
+  TEST_ASSERT_INT_WITHIN(4, 181, a.features().brightness);
 }
 
 // A brighter mix reads brighter, and the reading is steady through the kicks: it is the centroid of the spectrum averaged over half a
 // second. The synthetic groove is the hard case (only -54 dBFS white noise between the kicks, so single hops alternate between ~100 Hz and
-// ~5 kHz, and the off-beat hats add an 8th-note swing): mean deviation 6 / 10 here, 45-50 for the centroid of single hops. On the real
-// tracks the mean deviation from a 4 s average is 3-8 (Config::brightnessS, docs/design.md).
+// ~5 kHz, and the off-beat hats add an 8th-note swing): mean deviation 0.11 / 0.20 octave here, 1.1-1.2 for the centroid of single hops.
+// On the real tracks the mean deviation from a 4 s average is 0.07-0.19 octave (Config::brightnessS, docs/design.md).
 void test_brightness_follows_the_mix_not_the_kicks() {
-  double mean[2], dev[2];
+  synth::Spec sp;
+  sp.seconds = 10;
+  sp.hats = false;
+  std::vector<float> x = synth::render(sp);
+  sp.hats = true;
+  const std::vector<float> hats = synth::render(sp);
+  x.insert(x.end(), hats.begin(), hats.end());
+  Analyzer a;
+  std::vector<double> oct[2], byte[2];
+  synth::run(a, x, [&](double t, Analyzer &an) {
+    const int k = t >= 10.0 ? 1 : 0;
+    if (t - 10.0 * k >= 4.0) {
+      oct[k].push_back(log2(an.features().centroidHz));
+      byte[k].push_back(an.features().brightness);
+    }
+  });
+  double mean[2], dev[2], meanByte[2];
   for (int k = 0; k < 2; k++) {
-    synth::Spec sp;
-    sp.seconds = 10;
-    sp.hats = k == 1;
-    Analyzer a;
-    std::vector<double> v;
-    synth::run(a, synth::render(sp), [&](double t, Analyzer &an) {
-      if (t >= 4.0)
-        v.push_back(an.features().brightness);
-    });
-    double m = 0, d = 0;
-    for (double x : v)
-      m += x;
-    m /= (double)v.size();
-    for (double x : v)
-      d += fabs(x - m);
+    double m = 0, d = 0, mb = 0;
+    for (size_t i = 0; i < oct[k].size(); i++) {
+      m += oct[k][i];
+      mb += byte[k][i];
+    }
+    m /= (double)oct[k].size();
+    for (double v : oct[k])
+      d += fabs(v - m);
     mean[k] = m;
-    dev[k] = d / (double)v.size();
+    dev[k] = d / (double)oct[k].size();
+    meanByte[k] = mb / (double)byte[k].size();
   }
-  char msg[96];
-  snprintf(msg, sizeof msg, "kicks %.0f (dev %.1f), kicks + hats %.0f (dev %.1f)", mean[0], dev[0], mean[1], dev[1]);
-  TEST_ASSERT_TRUE_MESSAGE(mean[1] > mean[0] + 20, msg);
-  TEST_ASSERT_TRUE_MESSAGE(dev[0] < 15 && dev[1] < 15, msg);
+  char msg[160];
+  snprintf(msg, sizeof msg, "kicks %.2f oct (dev %.2f, byte %.0f), kicks + hats %.2f oct (dev %.2f, byte %.0f)", mean[0], dev[0],
+           meanByte[0], mean[1], dev[1], meanByte[1]);
+  TEST_ASSERT_TRUE_MESSAGE(mean[1] > mean[0] + 0.47, msg);       // 20 on the old 42.5-per-octave scale
+  TEST_ASSERT_TRUE_MESSAGE(meanByte[1] > meanByte[0] + 20, msg); // and the byte follows
+  TEST_ASSERT_TRUE_MESSAGE(dev[0] < 0.35 && dev[1] < 0.35, msg); // 15 on the old scale
 }
 
 int main() {
@@ -498,6 +525,7 @@ int main() {
   RUN_TEST(test_filter_sweep_is_not_an_onset);
   RUN_TEST(test_snares_fire_with_vibrato_suppression);
   RUN_TEST(test_brightness_of_a_sine);
+  RUN_TEST(test_brightness_is_relative_to_the_average);
   RUN_TEST(test_brightness_ignores_level_and_needs_signal);
   RUN_TEST(test_brightness_follows_the_mix_not_the_kicks);
   return UNITY_END();

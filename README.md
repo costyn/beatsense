@@ -99,7 +99,7 @@ Slave, 7-bit address **0x42** (configurable in `src/config.h`), 400 kHz. Defined
 | 12     | `onsetLow/Mid/High` | 3 x u8   | peak onset strength since the previous read (cleared on read)                                 |
 | 15     | `energy`            | u8       | slow (~8 bar) energy relative to the long-term average, 128 = average                         |
 | 16     | `groove`            | u8       | 0-255: how much kick-driven groove is present right now (a state, raw, see design.md)         |
-| 17     | `brightness`        | u8       | spectral centroid, log scale: 0 = 125 Hz, 255 = 8 kHz (42.5 per octave); 0 without signal     |
+| 17     | `brightness`        | u8       | spectral centroid relative to its ~3 min average, 128 = average, 64 per octave; 128 no signal |
 | 18     | `crc`               | u8       | CRC-8 (poly 0x07, init 0) over bytes 0-17                                                     |
 
 Write `[register, value]`:
@@ -113,8 +113,9 @@ Write `[register, value]`:
 
 The CRC and version byte let a host reject garbage when no board is fitted. Version 2 added `groove` (CRC from byte 16 to 17, 18 bytes),
 version 3 added `brightness` (CRC at byte 18, 19 bytes); a host rejects a frame of any other version.
-`brightness` is the "colour" of the mix over the last half second, independent of the level: music mostly reads 100-215 (600 Hz-3.7 kHz),
-a filter opening in a build raises it, and a breakdown without the kick usually too. Hosts ease it themselves.
+`brightness` is the "colour" of the mix over the last half second against the last ~3 minutes, independent of the level and of the
+speakers and room (which shift the absolute centroid by most of an octave): music mostly reads 50-210. A filter opening in a build raises
+it; a kick-and-bass section lowers it. Hosts ease it themselves.
 `groove` is 0 without signal, a breakdown or a steady kick, and 255 in a full groove; it reacts within about a second and is deliberately
 not smoothed or debounced, so hosts should ease it themselves (slowly down, quickly up). Tempo is folded into 80-170 BPM (174 is reported as 87).
 
@@ -132,7 +133,7 @@ The firmware prints the features as CSV at about 20 Hz over USB serial (`BEATSEN
 
 ```
 g++ -std=c++14 -O2 -Iinclude -Ilib/beatsense/src -Itest/support tools/analyze_wav/main.cpp lib/beatsense/src/beatsense/analyzer.cpp -o analyze_wav
-./analyze_wav song.wav > song.csv            # per-hop CSV: time, onsets, bpm, phase, confidence, levels, energy, status, breakdown, bd_ratio, groove, brightness
+./analyze_wav song.wav > song.csv            # per-hop CSV: time, onsets, bpm, phase, confidence, levels, energy, status, breakdown, bd_ratio, groove, brightness, centroid_hz
 ./analyze_wav song.wav --gain-db -20 > quiet.csv
 ./analyze_wav song.wav --summary             # short text report instead of the CSV (see below)
 ./analyze_wav song.wav --clicks clicks.wav   # the song with a click on every predicted beat
@@ -148,13 +149,13 @@ python3 tools/plot.py song.csv --from 110 --to 125   # zoom; windows under 30 s 
 - `--summary` prints: time to first lock, % of time locked, tempo segments (start-end, median BPM; wobbles under 2 s are merged),
   the number of bar re-alignments (and when, up to 10), the standard deviation of the beat period after the first lock (ms),
   confidence min / median after the first lock, for each onset and level output the % of frames at 255 and the 50th / 95th percentile
-  (frames with signal only), and energy min / median / max, plus the breakdown segments (start-end, duration) and their count, and the groove level over the locked frames (p10, p50, % of the time below 0.3), brightness p5 / p50 / p95, and per onset group the
+  (frames with signal only), and energy min / median / max, plus the breakdown segments (start-end, duration) and their count, and the groove level over the locked frames (p10, p50, % of the time below 0.3), brightness p5 / p50 / p95 (and the centroid in Hz), and per onset group the
   triggers per minute while locked (a host gate: fires at 160, re-arms below 80) with the % of them on the 8th-note grid of the beat
   clock (within 1/16 beat; random onsets would score 25%). Short enough to paste into a chat.
 - `plot.py --from S --to S` zooms into a window. Onsets and levels are thin, semi-transparent lines drawn low, mid, high; in windows
   under 30 s the predicted beats (where `beat_phase` wraps) are vertical lines in every panel. Breakdown segments are shaded in every
   panel and a bottom panel shows `bd_ratio` against the enter / exit thresholds (older CSVs without the two columns still plot), with the `groove` level (0-1) drawn in the same panel when the CSV has it; `brightness` (0-1) joins confidence and energy.
-- The CSV's last four columns: `breakdown` (the status bit, 0/1), `bd_ratio` (low-band short / long amplitude; 1.000 without signal), `groove` (0-255, the frame's groove level) and `brightness` (0-255).
+- The CSV's last five columns: `breakdown` (the status bit, 0/1), `bd_ratio` (low-band short / long amplitude; 1.000 without signal), `groove` (0-255, the frame's groove level), `brightness` (0-255, 128 = average) and `centroid_hz` (the absolute centroid; 0 without signal).
   The firmware's serial CSV has two more: `hop_us_mean` and `hop_us_max`, the processing time per hop over the 50 ms print period
   (budget: one hop, 11.6 ms).
 

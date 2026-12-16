@@ -59,6 +59,7 @@ Analyzer::Analyzer(const Config &cfg) : cfg_(cfg) {
   grooveCorrAlpha_ = alphaFor(cfg_.grooveCorrS, hopS);
   grooveCorr2Alpha_ = alphaFor(cfg_.grooveCorrS * cfg_.grooveCorr2Scale, hopS);
   brightAlpha_ = alphaFor(cfg_.brightnessS, hopS);
+  brightAvgAlpha_ = hopS / cfg_.brightnessAvgS; // the energy average's form: plain average until the window has filled
   setAgcMode(cfg_.agcMode);
   const float floorAmp = powf(10.0f, cfg_.agcFloorDb / 20.0f);
   for (size_t g = 0; g < Config::kGroups; g++) {
@@ -262,11 +263,13 @@ float Analyzer::maxFilteredFlux(size_t b) const {
 }
 
 // Spectral centroid of the recent average spectrum (numerator and denominator averaged separately: a kick, which pulls one hop's centroid
-// down, is averaged with the hops around it). Log scale, because pitch and timbre are heard in octaves.
+// down, is averaged with the hops around it). Log scale, because pitch and timbre are heard in octaves. The average is held through
+// silence: the room has not changed.
 void Analyzer::updateBrightness(float num, float den) {
   if (!signal_) {
     brightInit_ = false;
-    out_.brightness = 0;
+    out_.brightness = 128;
+    out_.centroidHz = 0;
     return;
   }
   if (!brightInit_) {
@@ -278,8 +281,15 @@ void Analyzer::updateBrightness(float num, float den) {
     brightDen_ += brightAlpha_ * (den - brightDen_);
   }
   const float hz = brightNum_ / fmaxf(brightDen_, 1e-12f);
-  const float x = log2f(fmaxf(hz, 1.0f) / cfg_.brightnessLoHz) / log2f(cfg_.brightnessHiHz / cfg_.brightnessLoHz);
-  out_.brightness = toU8(x);
+  out_.centroidHz = hz;
+  const float oct = log2f(fmaxf(hz, 20.0f));
+  if (brightCount_ == 0) {
+    brightAvgOct_ = oct;
+  } else {
+    brightAvgOct_ += fmaxf(1.0f / (float)brightCount_, brightAvgAlpha_) * (oct - brightAvgOct_);
+  }
+  brightCount_++;
+  out_.brightness = toU8((128.0f + cfg_.brightnessPerOctave * (oct - brightAvgOct_)) / 255.0f);
 }
 
 void Analyzer::processFrame() {

@@ -30,7 +30,10 @@ struct Features {
   uint8_t energy = 128;     // slow energy relative to the long-term average, 128 = average
   uint8_t status = 0;       // proto::kStatus* bits
   uint8_t groove = 0;       // kick-driven groove present right now (docs/design.md, "Groove level"); 0 without signal
-  uint8_t brightness = 0;   // spectral centroid of the recent spectrum, log scale (docs/design.md, "Brightness"); 0 without signal
+  uint8_t brightness = 128; // spectral centroid relative to its long-term average, 128 = average (docs/design.md, "Brightness"); 128
+                            // without signal
+  float centroidHz = 0;     // the centroid itself (the room and speakers shift it, hence the relative byte); not in the I2C frame. 0
+                            // without signal
   float breakdownRatio = 1.0f; // low-band short / long amplitude (breakdownEnter / breakdownExit compare against it); not in the I2C frame.
                                // 1.0 (neutral) while there is no signal or the averages have not started
 };
@@ -174,11 +177,12 @@ struct Config {
   float energyShortS = 15.0f;     // ~8 bars at 125 BPM
   float energyLongS = 180.0f;
   // --- Brightness: magnitude-weighted spectral centroid of the spectrum averaged over brightnessS (the numerator and denominator are
-  // averaged separately, so it is the centroid of the recent average spectrum and does not jump with every kick), mapped log2 from
-  // brightnessLoHz (0) to brightnessHiHz (255).
+  // averaged separately, so it is the centroid of the recent average spectrum and does not jump with every kick), reported in octaves
+  // against its own average over brightnessAvgS: speakers and the mic position shift the centroid by most of an octave (MacBook speakers
+  // vs. studio monitors, same music: ~0.8 octave), so only the change means something to a host.
   float brightnessS = 0.5f;
-  float brightnessLoHz = 125.0f;  // 6 octaves, 42.5 per octave. Measured on six tracks: 185 Hz - 5.3 kHz, p5-p95 600 Hz - 3.7 kHz
-  float brightnessHiHz = 8000.0f; // (white noise: ~5.5 kHz)
+  float brightnessAvgS = 180.0f;     // like energyLongS: removes the room, keeps a build or a breakdown
+  float brightnessPerOctave = 64.0f; // 128 + 64 * octaves above the average, the energy byte's scale
 };
 
 class Analyzer {
@@ -261,6 +265,8 @@ private:
   float prevBinLog_[Config::kFftSize / 2] = {0};
   float brightNum_ = 0, brightDen_ = 0; // averaged sum(f * |X|) and sum(|X|) for the centroid
   bool brightInit_ = false;
+  float brightAvgOct_ = 0; // long-term average of log2(centroid), hops with signal only
+  uint32_t brightCount_ = 0;
   bool havePrevBands_ = false;
   float flux_[Config::kGroups] = {0};     // mean positive log-increase of the group's bands (nepers)
   float fluxMean_[Config::kGroups] = {0}; // slow mean of the flux
@@ -339,7 +345,7 @@ private:
 
   // Derived time constants (per hop)
   float levelDecay_, agcAttack_, agcDecay_, fluxMeanAlpha_, onsetPeakDecay_, energyShortAlpha_, confRiseAlpha_, confFallAlpha_;
-  float bdShortAlpha_, bdLongAlpha_, bdHeldAlpha_, grooveHpAlpha_, grooveCorrAlpha_, grooveCorr2Alpha_, brightAlpha_;
+  float bdShortAlpha_, bdLongAlpha_, bdHeldAlpha_, grooveHpAlpha_, grooveCorrAlpha_, grooveCorr2Alpha_, brightAlpha_, brightAvgAlpha_;
 };
 
 // Frame as sent over I2C

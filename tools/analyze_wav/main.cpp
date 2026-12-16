@@ -171,15 +171,17 @@ void summary(const std::vector<Row> &rows, const std::vector<double> &beatTimes,
       printf("groove over locked frames (0-255): p10 %.0f, p50 %.0f, below 0.3: %.1f%% of the time\n", pct(gr, 10), pct(gr, 50),
              100.0 * low / gr.size());
   }
-  std::vector<double> en, br;
+  std::vector<double> en, br, hz;
   for (const Row &r : rows) {
     if (r.f.status & proto::kStatusSignal) {
       en.push_back(r.f.energy);
       br.push_back(r.f.brightness);
+      hz.push_back(r.f.centroidHz);
     }
   }
   printf("energy: min %.0f, median %.0f, max %.0f\n", pct(en, 0), pct(en, 50), pct(en, 100));
-  printf("brightness: p5 %.0f, p50 %.0f, p95 %.0f\n", pct(br, 5), pct(br, 50), pct(br, 95));
+  printf("brightness: p5 %.0f, p50 %.0f, p95 %.0f (centroid p5 %.0f Hz, p50 %.0f Hz, p95 %.0f Hz)\n", pct(br, 5), pct(br, 50), pct(br, 95),
+         pct(hz, 5), pct(hz, 50), pct(hz, 95));
   // Onset triggers as a host would count them (>= 160 fires, < 80 re-arms), and how many of them land on the 8th-note grid of the beat
   // clock (within 1/16 beat; random onsets would score 25%). Extra triggers off the grid are what vibrato suppression should remove.
   printf("onset triggers while locked: per minute, %% on the 8th grid\n");
@@ -284,16 +286,16 @@ int main(int argc, char **argv) {
   bool havePrev = false;
   if (csv) {
     fprintf(csv, "time_s,onset_low,onset_mid,onset_high,bpm,beat_phase,beat_count,beat_in_bar,confidence,level_low,level_mid,level_high,"
-                 "energy,status,breakdown,bd_ratio,groove,brightness\n");
+                 "energy,status,breakdown,bd_ratio,groove,brightness,centroid_hz\n");
   }
   for (size_t i = 0; i + hop <= slots.size(); i += hop) {
     a.process(&slots[i], hop);
     const beatsense::Features &f = a.features();
     const double t = (double)(i + hop) / fs;
     if (csv) {
-      fprintf(csv, "%.4f,%u,%u,%u,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.3f,%u,%u\n", t, f.onsets[0], f.onsets[1], f.onsets[2], f.bpm,
+      fprintf(csv, "%.4f,%u,%u,%u,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.3f,%u,%u,%.0f\n", t, f.onsets[0], f.onsets[1], f.onsets[2], f.bpm,
               f.beatPhase, f.beatCount, f.beatInBar, f.confidence, f.levels[0], f.levels[1], f.levels[2], f.energy, f.status,
-              (f.status & beatsense::proto::kStatusBreakdown) ? 1u : 0u, f.breakdownRatio, f.groove, f.brightness);
+              (f.status & beatsense::proto::kStatusBreakdown) ? 1u : 0u, f.breakdownRatio, f.groove, f.brightness, f.centroidHz);
     }
     if (wantSummary) rows.push_back(Row{t, f});
     if (a.barRealignments() != prevRealigns) {

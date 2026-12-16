@@ -247,23 +247,30 @@ Add the host's own render latency through `kRegLatencyMs` (int8 ms, positive = p
     rest of the break, still low with a 60 Hz bass note playing (energy but no repetition), back to 0.85 within 1 s of the kick returning,
     a clear dip in a one-bar drop, 0 without signal.
 
-14. **Brightness** (`Features::brightness`, frame byte 17). The magnitude-weighted spectral centroid, `sum(f * |X|) / sum(|X|)` over bins
-    1-255, of the spectrum averaged over `brightnessS` = 0.5 s: numerator and denominator are averaged separately, so it is the centroid of
-    the recent average spectrum. The centroid of single hops swings with every kick (on the synthetic groove, where only noise fills the gaps
-    between kicks: mean deviation 45-50 units; with the averaging 6-10). Mapped log2 from `brightnessLoHz` 125 Hz (0) to `brightnessHiHz`
-    8 kHz (255), 42.5 per octave. A ratio, so independent of the input level (same reading at 0 and -40 dB); 0 without signal.
-    *Range*, six tracks (line level): 185 Hz - 5.3 kHz, p5-p95 600 Hz - 3.7 kHz (u8 ~100-215); white noise ~5.5 kHz. The first range,
-    200 Hz - 6.4 kHz, pinned Concrete at 0 for the kick-and-bass section after its first break (the centroid sits at 185-195 Hz there).
-    *Smoothing*: mean deviation from a 4 s average on the tracks is 3-8 units at 0.5 s (5-13 at 0.25 s, 2-5 at 1 s), against a slow
-    spread (p5-p95 of that average) of 55-110 units; 1 s would also flatten Concrete's darkest stretch (p5 86 -> 92). The host eases
-    further if it wants. *Room mic*: a small speaker rolls off the lows, so the lamp will probably read brighter than the line-level WAVs;
-    nothing in the analyzer depends on the absolute value, but a host's colour mapping might want a check on hardware.
+14. **Brightness** (`Features::brightness`, frame byte 17; `Features::centroidHz` for the tools). The magnitude-weighted spectral
+    centroid, `sum(f * |X|) / sum(|X|)` over bins 1-255, of the spectrum averaged over `brightnessS` = 0.5 s: numerator and denominator
+    are averaged separately, so it is the centroid of the recent average spectrum. The centroid of single hops swings with every kick (on
+    the synthetic groove, where only noise fills the gaps between kicks: mean deviation 1.1-1.2 octave; with the averaging 0.11-0.20). A
+    ratio, so independent of the input level (same reading at 0 and -40 dB).
+    *Relative, not absolute*: the byte is `128 + 64 * log2(centroid / average)`, the average being that of log2(centroid) over
+    `brightnessAvgS` = 180 s (plain average until filled, hops with signal only, held through silence; 128 and centroid 0 without signal).
+    The first version (on the bench only, 2026-12-16) mapped the absolute centroid log2 from 125 Hz (0) to 8 kHz (255). On the StampS3's
+    room mic the same kind of music then read ~199 from MacBook speakers and ~148 from studio monitors: the speakers and the room move the
+    centroid by most of an octave, more than most changes within a track, so a host could do nothing with the absolute value. 180 s
+    (like `energyLongS`) removes the room and keeps a 32-bar build or a breakdown; 64 per octave is the energy byte's scale.
+    *Range*, six tracks (line level, each from a fresh start): centroid 185 Hz - 5.3 kHz, p5-p95 600 Hz - 3.7 kHz; the byte p5 50-101,
+    p50 132-153, p95 152-208 (the median sits above 128 because the dark stretches, breakdowns and kick-and-bass sections, are the long
+    tail). Live (room mic, studio monitors, 90 s): ~0.75 octave either side of the average, so roughly 80-176.
+    *Smoothing*: mean deviation from a 4 s average on the tracks is 0.07-0.19 octave at 0.5 s (0.12-0.31 at 0.25 s, 0.05-0.12 at 1 s),
+    against a slow spread (p5-p95 of that average) of 1.3-2.6 octaves; 1 s would also flatten Concrete's darkest stretch. The host eases
+    further if it wants.
 
 ## Protocol
 
 `include/beatsense_protocol.h` (MIT). Version 3 is a 19-byte frame: `brightness` at byte 17, CRC-8 over bytes 0-17 at byte 18. Version 2
 was 18 bytes (`groove` at 16, CRC at 17), version 1 17 bytes (CRC at 16). The version byte is checked together with the CRC, so a host
-never accepts a frame of another version. Lumifera keeps a copy of the header (`src/music/beatsense_protocol.h`), which has to be updated
+never accepts a frame of another version. Byte 17 changed meaning (absolute to relative brightness) without a version bump while v3 was
+still on the bench only: no host used it. Lumifera keeps a copy of the header (`src/music/beatsense_protocol.h`), which has to be updated
 with each version. Status bit 3 (breakdown) is unchanged and keeps its meaning (tempo hold); `groove` is a separate, finer signal.
 The firmware copies `groove` from the last hop like `levels` and `energy` (a state: `onRequest()` neither holds nor resets it).
 
