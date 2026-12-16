@@ -33,5 +33,8 @@ CI (`.github/workflows/ci.yml`) runs both on every push and PR. Run the native t
 - Commits: conventional commits (`feat(dsp):`, `fix(firmware):`, `test:`, `docs:`, `chore:`).
 - The firmware cannot be tested here; it must compile, and hardware behaviour is verified by the user.
 - Keep the architecture clean (portable core / firmware split, `Config` tunables, the protocol). If a request needs a hack or a
-  refactor bigger than the feature, say so before starting. Log shortcuts and structural problems in Lumifera's
-  `docs/todos/tech-debt.md` (shared by both repos) and mention new entries in your reply. Pass this on to subagents.
+  refactor bigger than the feature, say so before starting. Log shortcuts and structural problems as a GitHub issue labelled
+  `tech-debt` on the [Workbench project](https://github.com/users/costyn/projects/2): `costyn/beatsense` for problems only here,
+  `costyn/Lumifera` otherwise (how, body sections and project fields: Lumifera's `docs/todos/tech-debt.md`). Mention new issues in your
+  reply. Pass this on to subagents.
+- Open work and bugs are GitHub issues on the same project; `docs/ideas.md` stays the place for unsettled ideas.
