@@ -84,10 +84,14 @@ algorithm, work from the papers (Ellis 2007, Stark et al. 2009).
 **Taken** (2026-12-13; measurements in `design.md`)
 
 1. **Spectral centroid ("brightness")**, frame byte 17, protocol v3. A colour input: the "looks good" side rather than more beat
-   refinement. Rolloff mostly duplicates it and was left out.
+   refinement. Rolloff mostly duplicates it and was left out. First test on the board (2026-12-16): the absolute value depends on the
+   speakers (~199 from MacBook speakers, ~148 from studio monitors, same kind of music) and used only 123-188 of the range. So the byte
+   became relative to its own ~3 min average (128 = average, 64 per octave, like `energy`); the absolute centroid stays in the debug
+   CSV as `centroid_hz`.
 2. **SuperFlux vibrato suppression** in the mid and high groups (`Config::fluxMaxFilterBins` = 1). Off-grid mid triggers fell 13-28% on
    six tracks, tempo unchanged.
-3. **Hop timing on the firmware**: `hop_us_mean` / `hop_us_max` in the debug CSV. Still to be read on hardware.
+3. **Hop timing on the firmware**: `hop_us_mean` / `hop_us_max` in the debug CSV. Read on the StampS3 (2026-12-16): ~1 ms per hop,
+   8.9 ms for the tempo re-estimate every 22nd hop (budget 11.6 ms).
 
 **Later**
 

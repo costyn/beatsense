@@ -146,10 +146,10 @@ static void audioTask(void *) {
     const uint32_t ms = millis();
     if (ms - lastDebug >= DEBUG_PERIOD_MS) {
       lastDebug = ms;
-      Serial.printf("%.3f,%u,%u,%u,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.3f,%u,%u,%u,%u\n", analyzer.frameCount() * 256.0 / SAMPLE_RATE,
+      Serial.printf("%.3f,%u,%u,%u,%.2f,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%.3f,%u,%u,%.0f,%u,%u\n", analyzer.frameCount() * 256.0 / SAMPLE_RATE,
                     f.onsets[0], f.onsets[1], f.onsets[2], f.bpm, f.beatPhase, f.beatCount, f.beatInBar, f.confidence, f.levels[0],
                     f.levels[1], f.levels[2], f.energy, f.status, (f.status & beatsense::proto::kStatusBreakdown) ? 1u : 0u,
-                    f.breakdownRatio, f.groove, f.brightness, hops ? hopUsSum / hops : 0u, hopUsMax);
+                    f.breakdownRatio, f.groove, f.brightness, f.centroidHz, hops ? hopUsSum / hops : 0u, hopUsMax);
       hopUsSum = hopUsMax = hops = 0;
     }
 #else
@@ -169,7 +169,7 @@ void setup() {
 #if BEATSENSE_DEBUG_CSV
   Serial.begin(115200);
   Serial.println("time_s,onset_low,onset_mid,onset_high,bpm,beat_phase,beat_count,beat_in_bar,confidence,level_low,level_mid,level_high,"
-                 "energy,status,breakdown,bd_ratio,groove,brightness,hop_us_mean,hop_us_max");
+                 "energy,status,breakdown,bd_ratio,groove,brightness,centroid_hz,hop_us_mean,hop_us_max");
 #endif
 
   i2sInit();

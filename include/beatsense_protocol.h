@@ -26,10 +26,10 @@
 //   15   energy      u8        slow (~8 bar) energy relative to the long-term average; 128 = average
 //   16   groove      u8        0-255: how much kick-driven groove is present right now (a state, not peak-held). Raw and fast (about
 //                               1 s): 0 in a breakdown or without a steady kick, 255 in a full groove. Hosts do their own easing.
-//   17   brightness  u8        spectral centroid of the last ~0.5 s on a log scale: 0 = 125 Hz or below, 255 = 8 kHz or above (42.5 per
-//                               octave; music mostly 600 Hz - 3.7 kHz = 100-215). Level independent; 0 without signal. A filter opening in
-//                               a build raises it, a breakdown without the kick usually too. A natural colour input. Hosts do their own
-//                               easing.
+//   17   brightness  u8        spectral centroid of the last ~0.5 s against its ~3 min average: 128 = average, 64 per octave (music
+//                               mostly 50-210). Relative because speakers and room shift the absolute centroid by most of an octave.
+//                               Level independent; 128 without signal. A filter opening in a build raises it, a kick-and-bass section
+//                               lowers it. A natural colour input. Hosts do their own easing.
 //   18   crc         u8        CRC-8 (poly 0x07, init 0) over bytes 0-17
 #ifndef BEATSENSE_PROTOCOL_H
 #define BEATSENSE_PROTOCOL_H
