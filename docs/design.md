@@ -296,10 +296,12 @@ overplot 86 frames/s into ~1200 px, which makes sparse peaks look like a solid b
 
 ## Cost
 
-`sizeof(Analyzer)` is about 22 KB (static). Per hop: FFT + bands (~0.1 ms on the S3, estimated), the per-bin log and max filter of the
-mid and high groups (~250 `logf`), the centroid (255 `sqrtf`), the autocorrelation every 22 frames ~140k multiply-adds (~2 ms), phase
-every 4 frames ~1.5k interpolations. Budget is 11.6 ms per hop. The firmware's debug CSV prints the measured processing time per hop
-(`hop_us_mean`, `hop_us_max` over each 50 ms print period); not yet read on hardware.
+`sizeof(Analyzer)` is about 22 KB (static). Per hop: FFT + bands, the per-bin log and max filter of the mid and high groups (~250
+`logf`), the centroid (255 `sqrtf`), the autocorrelation every 22 frames ~140k multiply-adds, phase every 4 frames ~1.5k
+interpolations. Budget is 11.6 ms per hop. The firmware's debug CSV prints the measured processing time per hop (`hop_us_mean`,
+`hop_us_max` over each 50 ms print period). Measured on the StampS3 (2026-12-16, music, locked): an ordinary hop takes 0.93-1.2 ms; the
+hop that runs the tempo autocorrelation (every 22nd, ~0.25 s) takes 8.5-8.9 ms, about 75% of the budget. That one is the limit for
+anything added later: a heavier tempo estimate should be spread over several hops rather than make that hop longer.
 
 ## FFT backend seam
 
